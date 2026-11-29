@@ -249,39 +249,50 @@ func (h *Host) Install(id string, validate bool) error {
 		status = StatusUpdating
 	}
 	h.setStatus(id, status)
-	go func() {
-		os.MkdirAll(sv.Dir, 0o755)
-		var err error
-		// Steam intermittently refuses manifest requests right after a new build is
-		// published ("Access Denied" / "No connection"); retry before giving up.
-		for attempt := 1; attempt <= 4; attempt++ {
-			err = h.runSteamCmd(ctx, id, sv, validate)
-			if err == nil || ctx.Err() != nil || attempt == 4 {
-				break
-			}
-			h.appendLog(id, fmt.Sprintf("Attempt %d failed (%v); retrying in 30s...", attempt, err))
-			select {
-			case <-ctx.Done():
-			case <-time.After(30 * time.Second):
-			}
-			if ctx.Err() != nil {
-				err = errors.New("cancelled")
-				break
-			}
-		}
-		if err != nil && ctx.Err() == nil {
-			err = h.reinstallOverExisting(ctx, id, sv, validate, err)
-		}
-		h.endBusy(id)
-		h.setStatus(id, h.idleStatus(sv))
-		h.logAction(id, status, statusOf(err), errStr(err))
-		if err == nil {
-			h.appendLog(id, "Done.")
-		} else {
-			h.appendLog(id, "ERROR: "+err.Error())
-		}
-	}()
+	go h.finishInstall(ctx, id, sv, validate, status)
 	return nil
+}
+
+// runInstall drives SteamCMD to completion, retrying the manifest denial Steam
+// returns right after a new build is published, then falling back to a fresh
+// install pass over the existing files.
+func (h *Host) runInstall(ctx context.Context, id string, sv Server, validate bool) error {
+	os.MkdirAll(sv.Dir, 0o755)
+	var err error
+	for attempt := 1; attempt <= 4; attempt++ {
+		err = h.runSteamCmd(ctx, id, sv, validate)
+		if err == nil || ctx.Err() != nil || attempt == 4 {
+			break
+		}
+		h.appendLog(id, fmt.Sprintf("Attempt %d failed (%v); retrying in 30s...", attempt, err))
+		select {
+		case <-ctx.Done():
+		case <-time.After(30 * time.Second):
+		}
+		if ctx.Err() != nil {
+			err = errors.New("cancelled")
+			break
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		err = h.reinstallOverExisting(ctx, id, sv, validate, err)
+	}
+	return err
+}
+
+// finishInstall runs the install pass and records the outcome. It owns the busy
+// flag handed out by beginBusy.
+func (h *Host) finishInstall(ctx context.Context, id string, sv Server, validate bool, status string) error {
+	err := h.runInstall(ctx, id, sv, validate)
+	h.endBusy(id)
+	h.setStatus(id, h.idleStatus(sv))
+	h.logAction(id, status, statusOf(err), errStr(err))
+	if err == nil {
+		h.appendLog(id, "Done.")
+	} else {
+		h.appendLog(id, "ERROR: "+err.Error())
+	}
+	return err
 }
 
 // reinstallOverExisting works around Steam denying the delta-update manifest
@@ -313,32 +324,105 @@ func (h *Host) reinstallOverExisting(ctx context.Context, id string, sv Server, 
 }
 
 func (h *Host) Update(id string, validate bool) error {
+	if _, err := h.store.Get(id); err != nil {
+		return err
+	}
+	if !h.isRunning(id) {
+		return h.Install(id, validate)
+	}
+	go h.updateSync(id, validate)
+	return nil
+}
+
+// updateSync stops the server, updates it and starts it again, blocking until
+// the whole cycle is done so callers can run servers one at a time.
+func (h *Host) updateSync(id string, validate bool) error {
 	sv, err := h.store.Get(id)
 	if err != nil {
 		return err
 	}
 	wasRunning := h.isRunning(id)
-	if !wasRunning {
-		return h.Install(id, validate)
-	}
-	go func() {
+	if wasRunning {
 		h.setStatus(id, StatusShuttingDown)
 		if err := h.shutdownInternal(id); err != nil {
 			h.stopInternal(id)
 		}
 		h.setStatus(id, StatusOffline)
-		if err := h.Install(id, validate); err != nil {
-			h.logAction(id, "update", "error", err.Error())
-			return
+	}
+	ctx, err := h.beginBusy(id)
+	if err != nil {
+		h.logAction(id, "update", "error", err.Error())
+		return err
+	}
+	status := StatusInstalling
+	if h.installed(sv) {
+		status = StatusUpdating
+	}
+	h.setStatus(id, status)
+	if err := h.finishInstall(ctx, id, sv, validate, status); err != nil {
+		return err
+	}
+	if wasRunning && h.installed(sv) {
+		return h.Start(id)
+	}
+	return nil
+}
+
+// UpdateAll updates every managed Steam server one at a time. Running servers
+// are shut down cleanly, updated and started again; stopped servers are updated
+// in place. Script servers have no Steam app and are skipped.
+func (h *Host) UpdateAll() error { return h.updateMany(true) }
+
+// UpdateAllStopped updates only the servers that are not currently running.
+func (h *Host) UpdateAllStopped() error { return h.updateMany(false) }
+
+func (h *Host) updateMany(includeRunning bool) error {
+	h.bulkMu.Lock()
+	if h.bulkRunning {
+		h.bulkMu.Unlock()
+		return errors.New("a bulk update is already running")
+	}
+	h.bulkRunning = true
+	h.bulkMu.Unlock()
+	defer func() {
+		h.bulkMu.Lock()
+		h.bulkRunning = false
+		h.bulkMu.Unlock()
+	}()
+
+	var targets []Server
+	for _, sv := range h.store.List() {
+		if isScript(sv) || Games[sv.Game].AppID == "" {
+			continue
 		}
-		for h.state(id).busy {
-			time.Sleep(time.Second)
+		if !includeRunning && h.isRunning(sv.ID) {
+			continue
 		}
-		if h.installed(sv) {
-			h.Start(id)
+		targets = append(targets, sv)
+	}
+	if len(targets) == 0 {
+		return errors.New("no servers to update")
+	}
+	go func() {
+		h.CheckForUpdates()
+		for i, sv := range targets {
+			h.emitBulk(i, len(targets), sv.Name, "")
+			err := h.updateSync(sv.ID, false)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			h.emitBulk(i+1, len(targets), sv.Name, msg)
 		}
 	}()
 	return nil
+}
+
+func (h *Host) emitBulk(done, total int, name, errMsg string) {
+	if h.ctx == nil {
+		return
+	}
+	wruntime.EventsEmit(h.ctx, "gs-bulk-update", done, total, name, errMsg)
 }
 
 var buildIDRe = regexp.MustCompile(`"buildid"\s+"(\d+)"`)

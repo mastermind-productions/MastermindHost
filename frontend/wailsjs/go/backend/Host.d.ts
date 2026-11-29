@@ -162,6 +162,10 @@ export function TestDiscord(arg1:string):Promise<void>;
 
 export function Update(arg1:string,arg2:boolean):Promise<void>;
 
+export function UpdateAll():Promise<void>;
+
+export function UpdateAllStopped():Promise<void>;
+
 export function WriteConfig(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function WriteList(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;

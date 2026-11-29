@@ -59,6 +59,8 @@ type Host struct {
 	latest   map[string]string
 	latestMu sync.Mutex
 	metrics  metricsStore
+	bulkMu      sync.Mutex
+	bulkRunning bool
 }
 
 type ServerInfo struct {

@@ -322,6 +322,14 @@ export function Update(arg1, arg2) {
   return window['go']['backend']['Host']['Update'](arg1, arg2);
 }
 
+export function UpdateAll() {
+  return window['go']['backend']['Host']['UpdateAll']();
+}
+
+export function UpdateAllStopped() {
+  return window['go']['backend']['Host']['UpdateAllStopped']();
+}
+
 export function WriteConfig(arg1, arg2, arg3) {
   return window['go']['backend']['Host']['WriteConfig'](arg1, arg2, arg3);
 }

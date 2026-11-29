@@ -27,6 +27,8 @@ Servers are shown as cards in collapsible groups: **ASA**, **ASE**, **Palworld**
 
 Reordering: drag a card onto another card in the same group, or use the **< / >** arrows on the card. The order is saved.
 
+The header also carries two bulk buttons next to **Create Server** — **Update All** and **Update All Stopped** (see section 4).
+
 ## 3. Adding a server
 
 **Create Server** (top right) opens a dialog with two tabs:
@@ -41,6 +43,17 @@ MMO servers (Rappelz, Hero Online, Scions of Fate) are **import-only**: picking 
 - **Install** — downloads the server via SteamCMD. Progress and the full SteamCMD log are shown in the server's Overview tab. Cancel appears while it runs.
 - **Update** — runs a SteamCMD update. If the server is running it is shut down first, then started again afterwards. The button turns amber and reads **Update available** after an update check finds a newer build.
 - **Validate files** — Overview tab; runs a SteamCMD `validate` pass if files look broken.
+
+### Update All / Update All Stopped
+
+Two buttons in the home-screen header, next to **Create Server**:
+
+- **Update All** — every Steam server is updated **one at a time**. Running servers are shut down cleanly, updated, then started again; stopped servers are updated in place.
+- **Update All Stopped** — the same, but running servers are left untouched.
+
+Each server's stop → update → start cycle finishes before the next one starts, so only one server is ever being written to. A progress bar shows `Updating <name> — n of N`. MMO script servers are skipped (they have no Steam app). If one server fails, the error is logged and the batch moves on to the next; the failed server keeps its error in its **Events** tab. A second bulk run is refused while one is already going.
+
+If a server fails with a Steam chunk or manifest error, re-run the update for that server alone once — a single failure does not mean the rest of the batch is bad.
 
 ## 5. Starting and stopping
 
@@ -115,5 +128,6 @@ Set the `MASTERMINDHOST_DATA` environment variable to point the app at a differe
 - **Server shows a conflict or will not bind** — open **Ports & A2S**, **Rescan**, and use **Find free UDP/TCP port** to pick a free one.
 - **Files seem corrupt or the build ID is odd** — Overview → **Validate files**.
 - **Update check finds nothing but you know there is an update** — top-bar refresh (**Check for game updates**) refreshes every installed server; also check the Steam beta branch on **Discord / Beta / Firewall**.
+- **A bulk update reported an error on one server** — open that server's **Events** tab for the SteamCMD message, then run **Update** on that server alone. Chunk and manifest errors are per-server and usually clear on a re-run.
 - **Crashed server** — with **Force running** on it comes back by itself (10 s, then 20 s, 40 s... between attempts); after 5 crashes in 15 minutes auto-restart is suspended and an Events entry says so. Without Force running, just press **Start**.
 - **Deployed exe will not update** — close the running app before copying a newly built exe over it (Windows locks running exes).
