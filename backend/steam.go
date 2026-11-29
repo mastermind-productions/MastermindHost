@@ -269,6 +269,9 @@ func (h *Host) Install(id string, validate bool) error {
 				break
 			}
 		}
+		if err != nil && ctx.Err() == nil {
+			err = h.reinstallOverExisting(ctx, id, sv, validate, err)
+		}
 		h.endBusy(id)
 		h.setStatus(id, h.idleStatus(sv))
 		h.logAction(id, status, statusOf(err), errStr(err))
@@ -278,6 +281,34 @@ func (h *Host) Install(id string, validate bool) error {
 			h.appendLog(id, "ERROR: "+err.Error())
 		}
 	}()
+	return nil
+}
+
+// reinstallOverExisting works around Steam denying the delta-update manifest
+// request: with the appmanifest moved aside SteamCMD does a fresh-install pass
+// over the existing files, which reuses unchanged chunks. The manifest is
+// restored if that pass fails too.
+func (h *Host) reinstallOverExisting(ctx context.Context, id string, sv Server, validate bool, prev error) error {
+	g := Games[sv.Game]
+	acf := filepath.Join(sv.Dir, "steamapps", "appmanifest_"+g.AppID+".acf")
+	if _, e := os.Stat(acf); e != nil {
+		return prev
+	}
+	aside := acf + ".mmh-old"
+	if e := os.Rename(acf, aside); e != nil {
+		return prev
+	}
+	h.appendLog(id, "Update still failing; retrying as a fresh install over the existing files (appmanifest moved aside)...")
+	err := h.runSteamCmd(ctx, id, sv, validate)
+	if err != nil {
+		if _, e := os.Stat(acf); e != nil {
+			os.Rename(aside, acf)
+		} else {
+			os.Remove(aside)
+		}
+		return err
+	}
+	os.Remove(aside)
 	return nil
 }
 
