@@ -251,7 +251,24 @@ func (h *Host) Install(id string, validate bool) error {
 	h.setStatus(id, status)
 	go func() {
 		os.MkdirAll(sv.Dir, 0o755)
-		err := h.runSteamCmd(ctx, id, sv, validate)
+		var err error
+		// Steam intermittently refuses manifest requests right after a new build is
+		// published ("Access Denied" / "No connection"); retry before giving up.
+		for attempt := 1; attempt <= 4; attempt++ {
+			err = h.runSteamCmd(ctx, id, sv, validate)
+			if err == nil || ctx.Err() != nil || attempt == 4 {
+				break
+			}
+			h.appendLog(id, fmt.Sprintf("Attempt %d failed (%v); retrying in 30s...", attempt, err))
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Second):
+			}
+			if ctx.Err() != nil {
+				err = errors.New("cancelled")
+				break
+			}
+		}
 		h.endBusy(id)
 		h.setStatus(id, h.idleStatus(sv))
 		h.logAction(id, status, statusOf(err), errStr(err))
