@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -30,27 +31,45 @@ var (
 
 type winRect struct{ L, T, R, B int32 }
 
-func mainWindowOf(pid uint32) uintptr {
-	var best uintptr
-	var bestArea int32
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		var p uint32
-		procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&p)))
-		if p != pid {
-			return 1
-		}
-		if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
-			return 1
-		}
-		var r winRect
-		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-		if a := (r.R - r.L) * (r.B - r.T); a > bestArea {
-			best, bestArea = hwnd, a
-		}
+// EnumWindows needs a Go callback, and the Go runtime only has 2000 callback
+// slots for the whole process - they are never freed. Registering one per call
+// (this runs every 2s per running server) exhausts them and the runtime throws
+// "too many callback functions", killing the app. Register once and pass the
+// target pid through package state instead.
+var (
+	enumMu       sync.Mutex
+	enumCb       uintptr
+	enumPid      uint32
+	enumBest     uintptr
+	enumBestArea int32
+)
+
+func enumWindowsProc(hwnd uintptr, _ uintptr) uintptr {
+	var p uint32
+	procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&p)))
+	if p != enumPid {
 		return 1
-	})
-	procEnumWindows.Call(cb, 0)
-	return best
+	}
+	if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
+		return 1
+	}
+	var r winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+	if a := (r.R - r.L) * (r.B - r.T); a > enumBestArea {
+		enumBest, enumBestArea = hwnd, a
+	}
+	return 1
+}
+
+func mainWindowOf(pid uint32) uintptr {
+	enumMu.Lock()
+	defer enumMu.Unlock()
+	if enumCb == 0 {
+		enumCb = syscall.NewCallback(enumWindowsProc)
+	}
+	enumPid, enumBest, enumBestArea = pid, 0, 0
+	procEnumWindows.Call(enumCb, 0)
+	return enumBest
 }
 
 func readWindow(hwnd uintptr) (WindowRect, bool) {
